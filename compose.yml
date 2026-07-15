@@ -1,0 +1,19 @@
+services:
+  ia_api:
+    build:
+      context: .
+      dockerfile: ./infra/docker/Dockerfile
+    container_name: ia_service_api
+    image: atelie_ia_api
+    ports:
+      - "8002:8000"
+    volumes:
+      - .:/app
+    networks:
+      - atelie-network
+    env_file:
+      - .env
+
+networks:
+  atelie-network:
+    external: true
