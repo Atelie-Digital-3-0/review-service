@@ -1,0 +1,56 @@
+name: Deploy Review Service
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: image-prefix
+        run: echo "prefix=ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/Dockerfile
+          push: true
+          tags: ${{ steps.image-prefix.outputs.prefix }}/review-service:${{ github.sha }}
+      - name: Prepare environment and SSH
+        env:
+          PROD_ENV_FILE: ${{ secrets.REVIEW_PRODUCTION_ENV }}
+          REVIEW_IMAGE: ${{ steps.image-prefix.outputs.prefix }}/review-service:${{ github.sha }}
+          DEPLOY_PRIVATE_KEY: ${{ secrets.DEPLOY_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_DIR: ${{ vars.REVIEW_DEPLOY_DIR }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          GHCR_USERNAME: ${{ vars.GHCR_USERNAME }}
+        run: |
+          set -eu
+          test -n "$PROD_ENV_FILE" -a -n "$DEPLOY_PRIVATE_KEY" -a -n "$DEPLOY_KNOWN_HOSTS" -a -n "$DEPLOY_HOST" -a -n "$DEPLOY_USER" -a -n "$DEPLOY_DIR" -a -n "$GHCR_READ_TOKEN" -a -n "$GHCR_USERNAME"
+          umask 077
+          printf '%s\n' "$PROD_ENV_FILE" > deploy.env
+          printf 'REVIEW_IMAGE=%s\n' "$REVIEW_IMAGE" >> deploy.env
+          ./scripts/validate-prod-env.sh deploy.env
+          mkdir -p "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$DEPLOY_PRIVATE_KEY" > "$RUNNER_TEMP/ssh/id"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          chmod 600 "$RUNNER_TEMP/ssh/id" "$RUNNER_TEMP/ssh/known_hosts"
+          target="$DEPLOY_USER@$DEPLOY_HOST"; port=${DEPLOY_PORT:-22}
+          ssh -i "$RUNNER_TEMP/ssh/id" -p "$port" -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" "$target" "mkdir -p '$DEPLOY_DIR' && chmod 700 '$DEPLOY_DIR'"
+          scp -i "$RUNNER_TEMP/ssh/id" -P "$port" -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" prod.compose.yml scripts/deploy-prod.sh deploy.env "$target:$DEPLOY_DIR/"
+          printf '%s' "$GHCR_READ_TOKEN" | ssh -i "$RUNNER_TEMP/ssh/id" -p "$port" -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" "$target" "docker login ghcr.io --username '$GHCR_USERNAME' --password-stdin"
+          ssh -i "$RUNNER_TEMP/ssh/id" -p "$port" -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" "$target" "cd '$DEPLOY_DIR' && mv deploy.env .env && chmod 600 .env && sh deploy-prod.sh"

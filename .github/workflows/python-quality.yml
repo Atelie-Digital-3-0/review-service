@@ -1,13 +1,33 @@
-name: Python Quality Ci
+name: Review Service CI
 
 on:
   pull_request:
-    branches:
-      - main
-      - develop
+    branches: [main, develop]
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
 
 jobs:
-  Quality-CI:
-    uses: AtelieDigital-Labs/Atelie-Digital-2.0/.github/workflows/python-quality.yml@main
-    with:
-      python-version: "3.13"
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --group dev
+      - run: cp .env.example .env
+      - run: uv run pytest -q
+      - run: uv run ruff check .
+      - name: Validate Compose
+        env:
+          REVIEW_IMAGE: ghcr.io/example/atelie-review:ci
+        run: |
+          cp .env.example .env
+          docker compose --env-file .env.example -f compose.yml config -q
+          docker compose --env-file .env.example -f prod.compose.yml config -q
+      - run: docker build --tag atelie-review:ci --file infra/docker/Dockerfile .
