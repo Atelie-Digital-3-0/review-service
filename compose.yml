@@ -1,19 +1,30 @@
+name: atelie-review
+
 services:
-  ia_api:
+  review-service:
     build:
       context: .
-      dockerfile: ./infra/docker/Dockerfile
-    container_name: ia_service_api
-    image: atelie_ia_api
+      dockerfile: infra/docker/Dockerfile
+    image: review-service:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      CATALOG_BASE_URL: http://atelie-core:8080/api
+      PORT: 8002
+    expose: ["8002"]
     ports:
-      - "8002:8000"
-    volumes:
-      - .:/app
+      - "127.0.0.1:${REVIEW_LOCAL_PORT:-8002}:8002"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     networks:
-      - atelie-network
-    env_file:
-      - .env
+      atelie-shared:
+        aliases: [review-service]
 
 networks:
-  atelie-network:
+  atelie-shared:
+    name: atelie-shared
     external: true

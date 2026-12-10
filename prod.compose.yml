@@ -1,0 +1,29 @@
+name: atelie-review
+
+services:
+  review-service:
+    image: ${REVIEW_IMAGE:?set REVIEW_IMAGE to a versioned GHCR image}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      CATALOG_BASE_URL: http://atelie-core:8080/api
+      PORT: 8002
+    expose: ["8002"]
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      atelie-shared:
+        aliases: [review-service]
+
+networks:
+  atelie-shared:
+    name: atelie-shared
+    external: true
