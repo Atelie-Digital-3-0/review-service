@@ -1,8 +1,9 @@
 name: Review Service CI
 
 on:
+  workflow_dispatch:
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, feature/continuous-delivery]
   push:
     branches: [main, develop]
 
@@ -10,9 +11,9 @@ permissions:
   contents: read
 
 jobs:
-  validate:
+  lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,9 +21,22 @@ jobs:
           python-version: '3.13'
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --group dev
+      - run: uv run ruff check .
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate deployment and simulate rollback
+        run: bash scripts/test-deploy.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --group dev
       - run: cp .env.example .env
       - run: uv run pytest -q
-      - run: uv run ruff check .
       - name: Validate Compose
         env:
           REVIEW_IMAGE: ghcr.io/example/atelie-review:ci
@@ -30,4 +44,53 @@ jobs:
           cp .env.example .env
           docker compose --env-file .env.example -f compose.yml config -q
           docker compose --env-file .env.example -f prod.compose.yml config -q
-      - run: docker build --tag atelie-review:ci --file infra/docker/Dockerfile .
+
+  build:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: image-prefix
+        run: echo "prefix=ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build Review Service
+        id: review
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/Dockerfile
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.image-prefix.outputs.prefix }}/review-service:${{ github.sha }}
+          cache-from: type=gha,scope=review-service
+          cache-to: type=gha,mode=max,scope=review-service
+      - name: Record published digests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          REVIEW: ${{ steps.review.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          echo "$GITHUB_SHA" > revision
+          [[ $REVIEW =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$REVIEW" > review
+      - name: Save release metadata
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-digests
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          overwrite: true
