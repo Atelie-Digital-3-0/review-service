@@ -3,9 +3,9 @@ name: Review Service CI
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main, develop, feature/continuous-delivery]
-  push:
     branches: [main, develop]
+  push:
+    branches: [main, develop, feature/continuous-delivery]
 
 permissions:
   contents: read
